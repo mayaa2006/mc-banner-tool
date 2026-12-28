@@ -1,0 +1,90 @@
+// npm run cli -- picture.png [--grid 2x2] [--detail 0.5] [--fit stretch|contain|cover]
+//   [--patterns free|craft|rare] [--effort fast|normal|best] [--layers 6] [--lines 1.5] [--out out]
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
+import { parseArgs } from 'node:util';
+import { Worker } from 'node:worker_threads';
+import sharp from 'sharp';
+import { loadPatterns, MAX_LAYERS, renderWall, type Access } from './core/banner.ts';
+import { giveCommand, loomSteps, placeCommands, shoppingList } from './core/export.ts';
+import { EFFORT, colorMatch, lineMatch, LINES, matchSeams, shareDesigns, type Fitted } from './core/fit.ts';
+import { plan, WORK_SIZE } from './core/pipeline.ts';
+import { toSvg } from './core/simplify.ts';
+import { suggestGrids, targetPicture, type FitMode } from './core/target.ts';
+import { DYES, labToRgb } from './core/color.ts';
+
+const { values: v, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    grid: { type: 'string' }, detail: { type: 'string', default: '0.5' }, fit: { type: 'string', default: 'stretch' },
+    patterns: { type: 'string', default: 'craft' }, effort: { type: 'string', default: 'normal' },
+    layers: { type: 'string', default: '6' }, lines: { type: 'string', default: String(LINES) }, out: { type: 'string', default: 'out' },
+  },
+});
+const fail = (m: string): never => { console.error(m); process.exit(1); };
+const pick = <T extends string>(name: string, value: string, all: readonly T[]): T =>
+  all.includes(value as T) ? (value as T) : fail(`--${name} must be one of: ${all.join(', ')}`);
+
+if (!positionals[0]) fail('Usage: npm run cli -- picture.png [--grid 2x2] [--detail 0.5] [--out out]');
+const file = new URL('../public/patterns.json', import.meta.url);
+if (!existsSync(file)) fail('Run "npm run setup" first to download the banner patterns.');
+const patternFile = JSON.parse(readFileSync(file, 'utf8')), set = loadPatterns(patternFile);
+
+const { data, info } = await sharp(positionals[0]).rotate()
+  .resize(WORK_SIZE, WORK_SIZE, { fit: 'inside', withoutEnlargement: true })
+  .ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+const best = suggestGrids(info.width, info.height, 4)[0];
+const [cols, rows] = (v.grid ?? `${best.cols}x${best.rows}`).split('x').map(Number);
+if (!(cols > 0 && rows > 0 && cols * rows <= 64)) fail('--grid must look like 2x2, up to 64 banners');
+const detail = Number(v.detail), maxLayers = Number(v.layers);
+if (!(detail >= 0 && detail <= 1)) fail('--detail must be from 0 to 1');
+if (!(Number.isInteger(maxLayers) && maxLayers >= 1 && maxLayers <= MAX_LAYERS)) fail(`--layers must be 1 to ${MAX_LAYERS}`);
+
+const lineWeight = Number(v.lines);
+if (!(lineWeight >= 0 && lineWeight <= 10)) fail('--lines must be from 0 (colour only) to 10');
+
+const { vector, swatches, wall, targets } = plan(set, { width: info.width, height: info.height, data }, cols, rows, detail, {
+  mode: pick<FitMode>('fit', v.fit, ['stretch', 'contain', 'cover']), fadeBackground: true,
+});
+const options = {
+  maxLayers, lines: lineWeight, access: pick<Access>('patterns', v.patterns, ['free', 'craft', 'rare']), keep: 12,
+  ...EFFORT[pick('effort', v.effort, ['fast', 'normal', 'best'] as const)],
+};
+const fitted: Fitted[][] = [];
+let next = 0;
+await Promise.all(Array.from({ length: Math.min(targets.length, availableParallelism()) }, () => new Promise<void>((done, reject) => {
+  const worker = new Worker(new URL('./cli-worker.ts', import.meta.url), { workerData: patternFile });
+  const send = () => {
+    if (next >= targets.length) return void worker.terminate().then(() => done());
+    const id = next++;
+    worker.postMessage({ id, target: targets[id], options });
+  };
+  worker.on('message', ({ id, result }) => { fitted[id] = result; console.log(`Banner ${id + 1} fitted`); send(); });
+  worker.on('error', reject);
+  send();
+})));
+const banners = matchSeams(set, targets, shareDesigns(set, targets, fitted, lineWeight), cols);
+
+const percent = (f: typeof lineMatch) => `${Math.round((100 * banners.reduce((a, b, i) => a + f(set, targets[i], b), 0)) / banners.length)}%`;
+console.log(`Lines matched ${percent(lineMatch)}, colour matched ${percent(colorMatch)}`);
+
+mkdirSync(v.out, { recursive: true });
+const png = (p: { width: number; height: number; data: Uint8ClampedArray }, name: string, scale: number) =>
+  sharp(p.data, { raw: { width: p.width, height: p.height, channels: 4 } })
+    .resize(p.width * scale, p.height * scale, { kernel: 'nearest' }).png().toFile(`${v.out}/${name}.png`);
+await png(renderWall(set, banners, cols), 'banners', 10);
+await png(targetPicture(wall), 'target', 10);
+writeFileSync(`${v.out}/simplified.svg`, toSvg(vector));
+
+console.log(swatches.map((s) => `rgb(${labToRgb(...s.lab)}) -> ${DYES[s.dye].name}`).join('\n'));
+const text: string[] = [];
+banners.forEach((b, i) => {
+  text.push(`Banner ${i + 1} (row ${Math.floor(i / cols) + 1}, column ${(i % cols) + 1}): start with a ${DYES[b.base].name} Banner`);
+  loomSteps(set, b).forEach((s, j) => text.push(`  ${j + 1}. ${s.text}${s.item ? ` (needs ${s.item})` : ''}`));
+  text.push(`  ${giveCommand(set, b)}`, '');
+});
+const shop = shoppingList(set, banners);
+text.push('Shopping list', ...[...shop.banners, ...shop.dyes].map((x) => `  ${x.count} x ${x.name}`), ...shop.items.map((x) => `  1 x ${x}`),
+  '', 'Hang them all on the wall ahead (face north, wall 3 blocks away):', ...placeCommands(set, banners, cols));
+writeFileSync(`${v.out}/recipe.txt`, text.join('\n') + '\n');
+console.log(`\n${text.join('\n')}\n\nSaved to ${v.out}/`);

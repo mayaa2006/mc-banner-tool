@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Banner Maker</title>
+  <link rel="stylesheet" href="/src/web/style.css">
+</head>
+<body>
+  <aside>
+    <h1>Banner Maker</h1>
+    <label class="drop" id="drop"><input type="file" id="file" accept="image/*"><span id="dropText">Choose or drop a picture</span></label>
+    <fieldset id="controls" disabled>
+      <div class="field"><span class="label">Banners (across × down)</span>
+        <div class="chips" id="grids"></div>
+        <div class="row"><input type="number" id="cols" min="1" max="12" aria-label="Banners across"><span>×</span><input type="number" id="rows" min="1" max="12" aria-label="Banners down"></div>
+      </div>
+      <label class="field"><span class="label">Fit to banners</span>
+        <select id="mode"><option value="stretch">Stretch to fill</option><option value="contain">Keep shape, add border</option><option value="cover">Keep shape, crop edges</option></select></label>
+      <label class="field"><span class="label">Detail <output id="detailOut"></output></span><input type="range" id="detail" min="0" max="1" step="0.05" value="0.5"></label>
+      <label class="field"><span class="label">Lines or colour <output id="linesOut"></output></span><input type="range" id="lines" min="0" max="4" step="0.25" value="1.5">
+        <span class="ends"><span>Colour areas</span><span>Lines</span></span></label>
+      <label class="field"><span class="label">Patterns</span>
+        <select id="access"><option value="free">Loom only</option><option value="craft" selected>Loom and easy crafts</option><option value="rare">All, including rare finds</option></select></label>
+      <label class="field"><span class="label">Layers per banner</span>
+        <select id="layers"><option value="6">6 (survival)</option><option value="10">10 (commands only)</option><option value="16">16 (commands only)</option></select></label>
+      <label class="field"><span class="label">Search</span>
+        <select id="effort"><option value="fast">Quick</option><option value="normal" selected>Normal</option><option value="best">Thorough</option></select></label>
+      <label class="check"><input type="checkbox" id="fade" checked> Ignore plain corners</label>
+      <button id="go" class="primary">Make banners</button>
+    </fieldset>
+    <p id="status" role="status"></p>
+    <progress id="bar" max="1" value="0" hidden></progress>
+  </aside>
+  <main>
+    <p id="empty">Your picture, its simplified shapes and the finished banners will appear here.</p>
+    <div id="work" hidden>
+      <section class="stages">
+        <figure><figcaption>Picture <button id="clearMask" class="link" hidden>Clear marks</button></figcaption>
+          <div class="stack"><canvas id="source"></canvas><canvas id="paint" aria-label="Drag to mark important areas"></canvas></div>
+          <small>Drag over parts that matter most.</small></figure>
+        <figure><figcaption>Simplified</figcaption><div id="svg"></div></figure>
+        <figure><figcaption>Goal</figcaption><canvas id="goal" class="wall"></canvas></figure>
+        <figure><figcaption>Banners</figcaption><canvas id="result" class="wall"></canvas><small id="match"></small></figure>
+      </section>
+      <section><h2>Colours</h2><div id="swatches"></div></section>
+      <div id="recipes" hidden>
+        <section><h2>Shopping list</h2><p id="shop"></p>
+          <div class="row"><button id="save">Save picture</button><button id="copyPlace">Copy commands to hang them all</button></div>
+          <small>Those commands expect you to face north with a wall three blocks ahead.</small></section>
+        <section><h2>Loom steps</h2><div id="cards"></div></section>
+      </div>
+    </div>
+  </main>
+  <script type="module" src="/src/web/main.ts"></script>
+</body>
+</html>

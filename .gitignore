@@ -1,0 +1,5 @@
+node_modules/
+dist/
+out/
+# Extracted from the Minecraft client by `npm run setup`; Mojang's, so never committed
+public/patterns.json
