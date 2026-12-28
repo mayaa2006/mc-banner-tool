@@ -43,6 +43,10 @@ figure canvas, #svg svg { display: block; width: 100%; height: auto; max-height:
 .stack { position: relative; }
 #paint { position: absolute; inset: 0; height: 100%; opacity: .5; cursor: crosshair; touch-action: none; }
 .wall { background: var(--wall); padding: 10px; image-rendering: pixelated; }
+#layouts { display: flex; flex-wrap: wrap; gap: 12px; }
+#layouts button { padding: 6px; font-size: 13px; }
+#layouts canvas { display: block; height: 170px; width: auto; padding: 6px; margin-bottom: 4px; }
+#layouts [aria-pressed=true] { outline: 3px solid var(--accent); }
 #swatches { display: flex; flex-wrap: wrap; gap: 10px; }
 .swatch { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 .swatch i { width: 28px; height: 28px; border: 1px solid var(--line); border-radius: 4px; }

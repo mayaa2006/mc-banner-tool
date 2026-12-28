@@ -1,6 +1,6 @@
 import { BH, BW, GAP_X, GAP_Y, PX, wallSize, type PatternSet } from './banner.ts';
-import { labToRgb } from './color.ts';
-import type { Region, VectorImage } from './simplify.ts';
+import { labToRgb, rgbToLab } from './color.ts';
+import type { Picture, Region, VectorImage } from './simplify.ts';
 
 export type FitMode = 'stretch' | 'contain' | 'cover';
 /** What one banner should look like. */
@@ -10,10 +10,21 @@ export interface Target {
   weight: Float32Array;
   /** Like weight, but not faded in flat areas: a line where none belongs is as bad as a missing one. */
   care: Float32Array;
+  /** The real picture here, for judging the finished look. */
+  photo: Float32Array;
+  stake: Float32Array;
   /** Dyes worth trying: those in this part of the picture. */
   dyes: number[];
 }
-export interface WallTarget { w: number; h: number; lab: Float32Array; weight: Float32Array; care: Float32Array }
+export interface WallTarget {
+  w: number; h: number; lab: Float32Array; weight: Float32Array; care: Float32Array;
+  /** The real picture, placed the same way. */
+  photo: Float32Array;
+  /** How much each pixel matters when judging the finished look. */
+  stake: Float32Array;
+  /** Share of the wall the picture does not reach. */
+  lost: number;
+}
 export interface TargetOptions {
   mode: FitMode;
   /** Care less about plain areas in the picture's corners. */
@@ -51,7 +62,7 @@ export function matchDyes(v: VectorImage, set: PatternSet): { swatches: Swatch[]
     swatches.forEach((q, j) => {
       if (j === i) return;
       const lost = Math.max(0, Math.min(0.35, dist(swatches[i].lab, q.lab)) - dist(dyes[d], dyes[q.dye]));
-      e += 5 * size[i] * size[j] * lost ** 2;
+      e += 25 * size[i] ** 2 * size[j] * lost ** 2;
     });
     return e;
   };
@@ -77,74 +88,186 @@ export function recolor(v: VectorImage, of: number[], swatches: Swatch[], set: P
 }
 
 /** Weight of a flat area's middle, where the pixels along lines have 1. */
-const FLAT = 0.3;
+const FLAT = 0.5;
 const SS = 4; // samples per banner pixel, each way
 
-/** Where the picture lands on the wall: wall = picture * scale + offset. */
-export function placement(vw: number, vh: number, w: number, h: number, mode: FitMode) {
-  let sx = w / vw, sy = h / vh;
-  if (mode !== 'stretch') sx = sy = mode === 'contain' ? Math.min(sx, sy) : Math.max(sx, sy);
-  return { sx, sy, ox: (w - vw * sx) / 2, oy: (h - vh * sy) / 2 };
+/** Everything about a picture that placing it on banners needs. Plain data, so it can be sent to workers. */
+export interface Source {
+  /** Size of the maps below. */
+  w: number; h: number;
+  /** Shape number at each point. */
+  owner: Int16Array;
+  /** The picture itself, unsimplified. */
+  photo: Float32Array;
+  mask: Float32Array | null;
+  /** Per shape: its dye's colour, and whether it is just leftover corner. */
+  labs: Region['lab'][];
+  leftover: boolean[];
+  /** Width over height of the picture. */
+  aspect: number;
 }
 
-/** Draws the vector shapes at banner resolution and decides how much each pixel matters. */
-export function wallTarget(v: VectorImage, cols: number, rows: number, opt: TargetOptions): WallTarget {
-  const { w, h } = wallSize(cols, rows), p = placement(v.width, v.height, w, h, opt.mode);
-  const W = w * SS, H = h * SS, owner = new Int32Array(W * H).fill(-1);
+/** Nudges to how the picture sits, so that its shapes land where patterns are. All zero means as is. */
+export interface Placement {
+  /** Shift, as a fraction of the wall. */ dx: number; dy: number;
+  /** Extra zoom; 0.05 is 5% larger. */ zx: number; zy: number;
+  /** Bend: moves the picture's centre lines without moving its edges. */ bx: number; by: number;
+}
+export const AS_IS: Placement = { dx: 0, dy: 0, zx: 0, zy: 0, bx: 0, by: 0 };
+
+export function makeSource(v: VectorImage, img: Picture, cols: number, rows: number, opt: TargetOptions): Source {
+  const size = wallSize(cols, rows), w = size.w * SS, h = size.h * SS, owner = new Int16Array(w * h).fill(-1);
+  const kx = w / v.width, ky = h / v.height;
   v.regions.forEach((r, id) => {
-    const edges: number[][] = [];
+    const rowsX: number[][] = Array.from({ length: h }, () => []);
     for (const l of r.loops)
       for (let i = 0; i < l.length; i += 2) {
-        const j = (i + 2) % l.length, y0 = (l[i + 1] * p.sy + p.oy) * SS, y1 = (l[j + 1] * p.sy + p.oy) * SS;
-        if (y0 !== y1) edges.push([(l[i] * p.sx + p.ox) * SS, y0, (l[j] * p.sx + p.ox) * SS, y1]);
+        const j = (i + 2) % l.length, x0 = l[i] * kx, y0 = l[i + 1] * ky, x1 = l[j] * kx, y1 = l[j + 1] * ky;
+        if (y0 === y1) continue;
+        const lo = Math.max(0, Math.ceil(Math.min(y0, y1) - 0.5)), hi = Math.min(h - 1, Math.ceil(Math.max(y0, y1) - 0.5) - 1);
+        for (let y = lo; y <= hi; y++) rowsX[y].push(x0 + ((y + 0.5 - y0) / (y1 - y0)) * (x1 - x0));
       }
-    const rowsX: number[][] = Array.from({ length: H }, () => []);
-    for (const [x0, y0, x1, y1] of edges) {
-      const lo = Math.max(0, Math.ceil(Math.min(y0, y1) - 0.5)), hi = Math.min(H - 1, Math.ceil(Math.max(y0, y1) - 0.5) - 1);
-      for (let y = lo; y <= hi; y++) rowsX[y].push(x0 + ((y + 0.5 - y0) / (y1 - y0)) * (x1 - x0));
-    }
     rowsX.forEach((xs, y) => {
       xs.sort((a, b) => a - b);
       for (let i = 0; i + 1 < xs.length; i += 2)
-        for (let x = Math.max(0, Math.ceil(xs[i] - 0.5)); x < Math.min(W, xs[i + 1] - 0.5); x++) owner[y * W + x] = id;
+        for (let x = Math.max(0, Math.ceil(xs[i] - 0.5)); x < Math.min(w, xs[i + 1] - 0.5); x++) owner[y * w + x] = id;
     });
   });
-
-  // Shapes that stand out from the picture's overall colour matter more, and small ones need a louder voice.
-  const total = v.regions.reduce((s, r) => s + r.area, 0);
+  // The picture at the same size, averaged over whatever each point covers.
+  const photo = new Float32Array(w * h * 3), count = new Uint16Array(w * h), lab = [0, 0, 0];
+  for (let y = 0; y < Math.max(h, img.height); y++) for (let x = 0; x < Math.max(w, img.width); x++) {
+    const W = Math.max(w, img.width), H = Math.max(h, img.height);
+    const s = (((y * img.height) / H | 0) * img.width + ((x * img.width) / W | 0)) * 4, o = ((y * h) / H | 0) * w + ((x * w) / W | 0);
+    const a = img.data[s + 3] / 255, c = (k: number) => img.data[s + k] * a + 255 * (1 - a);
+    rgbToLab(c(0), c(1), c(2), lab);
+    for (let k = 0; k < 3; k++) photo[o * 3 + k] += lab[k];
+    count[o]++;
+  }
+  for (let i = 0; i < photo.length; i++) photo[i] /= count[(i / 3) | 0] || 1;
+  let mask: Float32Array | null = null;
+  if (opt.mask) {
+    const m = opt.mask;
+    mask = Float32Array.from({ length: w * h }, (_, i) => m.data[((((i / w) | 0) * m.height) / h | 0) * m.width + (((i % w) * m.width) / w | 0)]);
+  }
   // A sliver of colour in the corners is leftover; anything bigger is a real background.
-  const leftover = (r: Region) => opt.fadeBackground && r.background
-    && v.regions.reduce((s, q) => s + (q.background && dist(q.lab, r.lab) < 0.1 ? q.area : 0), 0) < total * 0.12;
-  const importance = v.regions.map((r) => {
-    if (leftover(r)) return 0.2;
-    const contrast = v.regions.reduce((s, q) => s + q.area * dist(r.lab, q.lab), 0) / total;
-    return 1 + 0.5 * Math.min(1, 2.3 * contrast * Math.min(1, 0.03 / (r.area / total)));
-  });
+  const total = v.regions.reduce((s, r) => s + r.area, 0);
+  const leftover = v.regions.map((r) => opt.fadeBackground && r.background
+    && v.regions.reduce((s, q) => s + (q.background && dist(q.lab, r.lab) < 0.1 ? q.area : 0), 0) < total * 0.12);
+  return { w, h, owner, photo, mask, labs: v.regions.map((r) => r.lab), leftover, aspect: v.width / v.height };
+}
 
-  const lab = new Float32Array(w * h * 3), weight = new Float32Array(w * h);
-  const fill = (v.regions.find((r) => r.background) ?? v.regions[0]).lab;
+/** Where on the picture (0-1) each wall coordinate (0-1) looks, along one axis. */
+function lookup(n: number, span: number, shift: number, zoom: number, bend: number): Float32Array {
+  return Float32Array.from({ length: n * SS }, (_, i) => {
+    const t = ((i + 0.5) / (n * SS) - 0.5 - shift) / (span * (1 + zoom)) + 0.5, mid = 0.5 + bend;
+    return t < 0.5 ? (t / 0.5) * mid : mid + ((t - 0.5) / 0.5) * (1 - mid);
+  });
+}
+
+/**
+ * Draws the shapes at banner resolution.
+ * @param budget most shapes to keep on any one banner; the least important ones melt into their surroundings
+ */
+export function wallTarget(src: Source, cols: number, rows: number, mode: FitMode, at: Placement = AS_IS, budget = 5): WallTarget {
+  const { w, h } = wallSize(cols, rows), ratio = src.aspect / (w / h);
+  const spanX = mode === 'stretch' ? 1 : mode === 'contain' ? Math.min(1, ratio) : Math.max(1, ratio);
+  const spanY = mode === 'stretch' ? 1 : mode === 'contain' ? Math.min(1, 1 / ratio) : Math.max(1, 1 / ratio);
+  const us = lookup(w, spanX, at.dx, at.zx, at.bx), vs = lookup(h, spanY, at.dy, at.zy, at.by);
+  const ids = new Int16Array(w * h), photo = new Float32Array(w * h * 3), mark = new Float32Array(w * h), votes = new Map<number, number>();
+  const corner = src.owner[0];
+  let lost = 0;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const o = y * w + x;
-    // Take the colour covering most of the pixel. Averaging would invent in-between colours
-    // along every outline, and the search would spend dyes trying to match them.
-    const votes = new Map<number, number>();
-    for (let q = 0; q < SS * SS; q++) {
-      const id = owner[(y * SS + ((q / SS) | 0)) * W + x * SS + (q % SS)];
+    votes.clear();
+    for (let q = 0; q < SS; q++) for (let p = 0; p < SS; p++) {
+      const u = us[x * SS + p], v = vs[y * SS + q], outside = u < 0 || v < 0 || u >= 1 || v >= 1;
+      const s = (Math.max(0, Math.min(src.h - 1, (v * src.h) | 0))) * src.w + Math.max(0, Math.min(src.w - 1, (u * src.w) | 0));
+      const id = outside ? -1 : src.owner[s];
       votes.set(id, (votes.get(id) ?? 0) + 1);
+      for (let c = 0; c < 3; c++) photo[o * 3 + c] += src.photo[s * 3 + c] / (SS * SS);
+      if (src.mask && !outside) mark[o] += src.mask[s] / (SS * SS);
     }
-    const id = [...votes].reduce((a, b) => (b[1] > a[1] ? b : a))[0];
-    lab.set(id < 0 ? fill : v.regions[id].lab, o * 3);
-    let imp = id < 0 ? 0.1 : importance[id];
-    if (opt.mask) {
-      const u = ((x + 0.5 - p.ox) / p.sx) / v.width, t = ((y + 0.5 - p.oy) / p.sy) / v.height;
-      if (u >= 0 && t >= 0 && u < 1 && t < 1)
-        imp *= 1 + 5 * opt.mask.data[((t * opt.mask.height) | 0) * opt.mask.width + ((u * opt.mask.width) | 0)];
-    }
-    weight[o] = imp;
+    // The shape covering most of the pixel. Averaging would invent in-between colours along outlines.
+    let best = -1, n = 0;
+    for (const [id, k] of votes) if (k > n) { n = k; best = id; }
+    ids[o] = best;
+    if (best < 0) lost++;
   }
-  const care = weight.slice();
+  const colorOf = (id: number) => src.labs[id < 0 ? corner : id];
+  const lab = new Float32Array(w * h * 3), care = new Float32Array(w * h);
+  const share = new Map<number[], number>();
+  for (const id of ids) share.set(colorOf(id), (share.get(colorOf(id)) ?? 0) + 1 / (w * h));
+  // A rare colour is what the eye goes to: one red disc in a blue and gold scene.
+  const accent = (id: number) => {
+    let s = 0;
+    for (const [c, n] of share) if (dist(c, colorOf(id)) < 0.05) s += n;
+    return s < 0.12 ? 1.8 : 1;
+  };
+  const accents = src.labs.map((_, id) => accent(id));
+  const minor = (id: number) => (id < 0 ? 0.1 : src.leftover[id] ? 0.2 : accents[id]);
+  /** Shares out attention so every shape gets a say; else a small sun is worth less than a sliver of sky. */
+  const attention = (out: Float32Array) => {
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+      const cell: number[] = [], area = new Map<number, number>();
+      for (let y = 0; y < BH; y++) for (let x = 0; x < BW; x++) cell.push((r * (BH + GAP_Y) + y) * w + c * (BW + GAP_X) + x);
+      for (const i of cell) area.set(ids[i], (area.get(ids[i]) ?? 0) + 1);
+      let sum = 0;
+      for (const i of cell) { out[i] = (ids[i] < 0 || src.leftover[ids[i]] ? PX : area.get(ids[i])!) ** -0.4; sum += out[i]; }
+      for (const i of cell) out[i] *= (PX / sum) * minor(ids[i]) * (1 + 4 * mark[i]);
+    }
+  };
+  const reduce = (n: number) => {
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) keepBest(ids, w, c * (BW + GAP_X), r * (BH + GAP_Y), colorOf, minor, mark, n);
+  };
+  // What matters is settled before shapes are dropped, so that dropping one cannot hide its loss.
+  const stake = new Float32Array(w * h);
+  reduce(9);
+  attention(stake);
+  reduce(budget);
+  for (let i = 0; i < w * h; i++) lab.set(colorOf(ids[i]), i * 3);
+  attention(care);
+  const weight = care.slice();
   emphasizeLines(lab, weight, w, h);
-  return { w, h, lab, weight, care };
+  return { w, h, lab, weight, care, photo, stake, lost: lost / (w * h) };
+}
+
+/** Within one banner, folds the least important shapes into whatever surrounds them until at most `budget` remain. */
+function keepBest(ids: Int16Array, w: number, x0: number, y0: number, colorOf: (id: number) => number[], minor: (id: number) => number, mark: Float32Array, budget: number) {
+  const at = (i: number) => (y0 + ((i / BW) | 0)) * w + x0 + (i % BW);
+  // Touching areas of one colour are one shape to the eye.
+  const part = new Int16Array(PX).fill(-1), shapes: { id: number; size: number; border: number; marked: number }[] = [];
+  const same = (a: number, b: number) => a === b || dist(colorOf(a), colorOf(b)) < 0.02;
+  for (let s = 0; s < PX; s++) {
+    if (part[s] >= 0) continue;
+    const k = shapes.push({ id: ids[at(s)], size: 0, border: 0, marked: 0 }) - 1, stack = [s], me = shapes[k];
+    part[s] = k;
+    while (stack.length) {
+      const i = stack.pop()!, x = i % BW;
+      me.size++; me.marked += mark[at(i)];
+      for (const j of [x ? i - 1 : -1, x < BW - 1 ? i + 1 : -1, i - BW, i + BW]) {
+        if (j < 0 || j >= PX) continue;
+        const id = ids[at(j)];
+        if (same(id, me.id)) { if (part[j] < 0) { part[j] = k; stack.push(j); } } else me.border += Math.min(0.5, dist(colorOf(id), colorOf(me.id)));
+      }
+    }
+  }
+  // Long contrasting outlines count most (lines over colour), then sheer size.
+  const worth = shapes.map((s) => minor(s.id) * (s.border + 0.5 * Math.sqrt(s.size)) * Math.min(1, s.size / 24) * (1 + 3 * (s.marked / s.size)));
+  const order = shapes.map((_, k) => k).sort((a, b) => worth[b] - worth[a]);
+  const keep = new Set(order.filter((k, n) => n === 0 || (n < budget && shapes[k].size >= 10)));
+  // Kept shapes grow into the holes evenly from all sides.
+  let front: number[] = [];
+  for (let i = 0; i < PX; i++) if (keep.has(part[i])) front.push(i);
+  const filled = Uint8Array.from(part, (k) => (keep.has(k) ? 1 : 0));
+  while (front.length) {
+    const next: number[] = [];
+    for (const i of front) {
+      const x = i % BW;
+      for (const j of [x ? i - 1 : -1, x < BW - 1 ? i + 1 : -1, i - BW, i + BW])
+        if (j >= 0 && j < PX && !filled[j]) { filled[j] = 1; ids[at(j)] = ids[at(i)]; next.push(j); }
+    }
+    front = next;
+  }
 }
 
 /** Lines matter more than amounts of colour: weight falls off quickly away from any edge. */
@@ -170,22 +293,29 @@ function emphasizeLines(lab: Float32Array, weight: Float32Array, w: number, h: n
 const nearest = (all: number[][], c: ArrayLike<number>) => all.reduce((b, l, d) => (dist(l, c) < dist(all[b], c) ? d : b), 0);
 const dist = (a: ArrayLike<number>, b: ArrayLike<number>) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
+/** Shows one banner's part of a goal in another goal for the same placement. */
+export function copyCell(from: WallTarget, to: WallTarget, i: number, cols: number) {
+  const ox = (i % cols) * (BW + GAP_X), oy = Math.floor(i / cols) * (BH + GAP_Y);
+  for (let y = oy; y < oy + BH; y++) to.lab.set(from.lab.subarray((y * from.w + ox) * 3, (y * from.w + ox + BW) * 3), (y * to.w + ox) * 3);
+}
+
 /** Cuts the wall into per-banner targets, dropping what falls in the gaps. */
 export function splitTarget(t: WallTarget, cols: number, rows: number, set: PatternSet): Target[] {
   const all = dyeLabs(set);
   return Array.from({ length: cols * rows }, (_, i) => {
     const ox = (i % cols) * (BW + GAP_X), oy = Math.floor(i / cols) * (BH + GAP_Y);
-    const lab = new Float32Array(PX * 3), weight = new Float32Array(PX), care = new Float32Array(PX);
+    const lab = new Float32Array(PX * 3), photo = new Float32Array(PX * 3), weight = new Float32Array(PX), care = new Float32Array(PX), stake = new Float32Array(PX);
     for (let p = 0; p < PX; p++) {
       const s = (oy + ((p / BW) | 0)) * t.w + ox + (p % BW);
       weight[p] = t.weight[s];
       care[p] = t.care[s];
-      for (let c = 0; c < 3; c++) lab[p * 3 + c] = t.lab[s * 3 + c];
+      stake[p] = t.stake[s];
+      for (let c = 0; c < 3; c++) { lab[p * 3 + c] = t.lab[s * 3 + c]; photo[p * 3 + c] = t.photo[s * 3 + c]; }
     }
     const share = all.map(() => 0);
     for (let p = 0; p < PX; p++) share[nearest(all, lab.subarray(p * 3, p * 3 + 3))] += weight[p] / PX;
     const dyes = share.map((_, d) => d).filter((d) => share[d] > 0.005);
-    return { lab, weight, care, dyes: dyes.length ? dyes : [nearest(all, lab.subarray(0, 3))] };
+    return { lab, weight, care, photo, stake, dyes: dyes.length ? dyes : [nearest(all, lab.subarray(0, 3))] };
   });
 }
 

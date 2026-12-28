@@ -1,5 +1,6 @@
 import { blend, BH, BW, PX, type Access, type Banner, type Layer, type Pattern, type PatternSet } from './banner.ts';
 import { rgbToLab } from './color.ts';
+import { bannerLook } from './likeness.ts';
 import type { Target } from './target.ts';
 
 export interface FitOptions {
@@ -23,6 +24,8 @@ const CELL = 4, CW = BW / CELL, CH = BH / CELL;
 const cellOf = Uint8Array.from({ length: PX }, (_, i) => ((i / BW / CELL) | 0) * CW + (((i % BW) / CELL) | 0));
 /** How much the blurred view counts next to pixel-by-pixel colour. */
 const BLUR = 0.15;
+/** Pull of the real picture, seen from afar, against the simplified goal. */
+const LOOK = 40;
 /** Default pull of lines against colour: a missing or stray line outweighs a wrong pixel. */
 export const LINES = 1.5;
 /**
@@ -32,7 +35,7 @@ export const LINES = 1.5;
 const TOL2 = 0.2 ** 2;
 const miss = (d2: number) => d2 / (1 + d2 / TOL2);
 /** Each layer has to earn its dye: fraction of the target's own variation. */
-const LAYER_COST = 0.0015;
+const LAYER_COST = 0.001;
 
 interface Search {
   set: PatternSet;
@@ -43,11 +46,27 @@ interface Search {
   wide: Float32Array;
   layerCost: number;
   lineWeight: number;
+  look: (lab: Float32Array) => number;
+}
+
+/**
+ * Busy patterns. They offer a scrap of line nearly everywhere, which fools any score that looks
+ * for lines, but reads as noise. Allowed only where the picture has that very texture.
+ */
+const TEXTURED = ['bricks', 'small_stripes', 'flower', 'globe', 'guster', 'flow', 'creeper', 'skull', 'mojang', 'piglin'];
+function belongs(p: Pattern, wide: Float32Array): boolean {
+  const on = new Uint8Array(PX);
+  p.idx.forEach((i, k) => { on[i] = p.alpha[k] > 0.5 ? 1 : 0; });
+  let all = 0, hit = 0;
+  for (let i = 0; i < PX; i++) {
+    if (i % BW < BW - 1 && on[i] !== on[i + 1]) { all++; hit += wide[i * 2]; }
+    if (i < PX - BW && on[i] !== on[i + BW]) { all++; hit += wide[i * 2 + 1]; }
+  }
+  return hit / all > 0.7;
 }
 
 function prepare(set: PatternSet, t: Target, access: Access, lineWeight: number): Search {
   const ok: Access[] = access === 'free' ? ['free'] : access === 'craft' ? ['free', 'craft'] : ['free', 'craft', 'rare'];
-  const usable = set.patterns.map((_, i) => i).filter((i) => ok.includes(set.patterns[i].access));
   const cellWeight = new Float64Array(CW * CH), mean = [0, 0, 0];
   let total = 0;
   for (let i = 0; i < PX; i++) {
@@ -61,13 +80,46 @@ function prepare(set: PatternSet, t: Target, access: Access, lineWeight: number)
     for (let c = 0; c < 3; c++) d2 += (t.lab[i * 3 + c] - mean[c] / total) ** 2;
     variation += t.weight[i] * miss(d2);
   }
-  const lines = edges(t.lab, new Float32Array(PX * 2));
-  return { set, t, usable, cellWeight, lineWeight, lines, wide: widen(lines, new Float32Array(PX * 2)), layerCost: LAYER_COST * variation + 1e-6 * total };
+  const lines = edges(t.lab, new Float32Array(PX * 2)), wide = widen(lines, new Float32Array(PX * 2));
+  const usable = set.patterns.map((_, i) => i).filter((i) => ok.includes(set.patterns[i].access)
+    // Fades have no outline, so they are out when lines come first.
+    && !(lineWeight >= 1 && set.patterns[i].id.startsWith('gradient'))
+    && (!TEXTURED.includes(set.patterns[i].id) || belongs(set.patterns[i], wide)));
+  return { set, t, usable, cellWeight, lineWeight, look: bannerLook(t.photo, t.stake), lines, wide, layerCost: LAYER_COST * variation + 1e-6 * total };
 }
 
 /** Exact score: true blending, colour + blurred view + outlines. Lower is better. */
 export function scoreBanner(set: PatternSet, t: Target, b: Banner): number {
   return exact(prepare(set, t, 'rare', LINES), b);
+}
+
+/** Cost of using the very same layer twice running, which only sharpens an edge a little. */
+const REPEAT = 0.4;
+const repeats = (b: Banner) => b.layers.filter((l, i) => i && l.pattern === b.layers[i - 1].pattern && l.color === b.layers[i - 1].color).length;
+/** Cost of each little patch of colour, in wrong pixels: a design should be a few clear shapes. */
+const SCRAP = 6;
+const seenBuf = new Uint8Array(PX), stackBuf = new Int16Array(PX * 4);
+/** Counts patches too small to read as shapes. */
+function scraps(lab: Float32Array): number {
+  seenBuf.fill(0);
+  let count = 0;
+  for (let s = 0; s < PX; s++) {
+    if (seenBuf[s]) continue;
+    let top = 0, size = 0;
+    stackBuf[top++] = s; seenBuf[s] = 1;
+    while (top) {
+      const i = stackBuf[--top], x = i % BW;
+      size++;
+      for (let d = 0; d < 4; d++) {
+        const j = d === 0 ? (x ? i - 1 : -1) : d === 1 ? (x < BW - 1 ? i + 1 : -1) : d === 2 ? i - BW : i + BW;
+        if (j < 0 || j >= PX || seenBuf[j]) continue;
+        const a = i * 3, b = j * 3;
+        if ((lab[a] - lab[b]) ** 2 + (lab[a + 1] - lab[b + 1]) ** 2 + (lab[a + 2] - lab[b + 2]) ** 2 < 0.02) { seenBuf[j] = 1; stackBuf[top++] = j; }
+      }
+    }
+    if (size < 16) count += 1 - size / 32;
+  }
+  return count;
 }
 
 const labBuf = new Float32Array(PX * 3), stepBuf = new Float32Array(PX * 2), wideBuf = new Float32Array(PX * 2), rowBuf = new Float32Array(PX * 2);
@@ -154,7 +206,7 @@ function exact(s: Search, b: Banner): number {
   e += s.lineWeight * TOL2 * wrong;
   for (let j = 0; j < CW * CH; j++)
     if (s.cellWeight[j]) for (let c = 0; c < 3; c++) e += (BLUR * cells[j * 3 + c] ** 2) / s.cellWeight[j];
-  return e + s.layerCost * b.layers.length;
+  return e + LOOK * (1 - s.look(labBuf)) + SCRAP * TOL2 * scraps(labBuf) + s.layerCost * b.layers.length + REPEAT * repeats(b);
 }
 
 // --- Fast approximate scoring -------------------------------------------------
@@ -274,10 +326,10 @@ function beamSearch(s: Search, o: FitOptions, bases: number[]): State[] {
 }
 
 /** Repeatedly makes the best single change (swap, move, recolour, add or drop a layer) until none helps. */
-function improve(s: Search, o: FitOptions, st: State): State {
+function improve(s: Search, o: FitOptions, st: State, passes = 30): State {
   const lockedAt = (i: number) => !!o.locked?.layers?.[i], anyLock = !!o.locked?.layers?.some(Boolean);
   let cur = st;
-  for (let pass = 0; pass < 30; pass++) {
+  for (let pass = 0; pass < passes; pass++) {
     const start = cur.error;
     if (o.locked?.base === undefined) {
       const { see, add } = overlay(s.set, cur.layers);
@@ -334,7 +386,7 @@ function polish(s: Search, o: FitOptions, b: Banner): Fitted {
       const slot = new Slot(s, paint(s.set, before.base, rest.slice(0, i)), see, add);
       s.usable
         .flatMap((pattern) => s.t.dyes.map((color) => ({ pattern, color, d: slot.delta(s.set.patterns[pattern], color) })))
-        .sort((x, y) => x.d - y.d).slice(0, 70)
+        .sort((x, y) => x.d - y.d).slice(0, 40)
         .forEach(({ pattern, color }) => consider(before.base, rest.map((l, j) => (j === i ? { pattern, color } : l))));
     }
     if (cur.score > start - 1e-6) break;
@@ -353,6 +405,7 @@ export function fitBanner(set: PatternSet, t: Target, o: FitOptions, onProgress?
 
   const starts = beamSearch(s, o, bases);
   // Different base colours lead to very different designs, so start from several.
+  if (o.rounds === 0) return starts.slice(0, 1).map((b) => { const st = improve(s, o, b, 2); return { base: st.base, layers: st.layers, score: st.error }; });
   const leads: State[] = [];
   for (const st of starts) if (leads.length < 5 && !leads.some((l) => l.base === st.base)) leads.push(st);
   leads.forEach((l) => keep(improve(s, o, l)));
@@ -374,7 +427,7 @@ export function fitBanner(set: PatternSet, t: Target, o: FitOptions, onProgress?
   const finalists = [...pool.values()].sort((a, b) => a.error - b.error).slice(0, Math.max(o.keep, 8));
   const out = new Map<string, Fitted>();
   finalists.forEach((f, i) => {
-    const b: Fitted = i < 8 ? polish(s, o, f) : { base: f.base, layers: f.layers, score: exact(s, f) };
+    const b: Fitted = i < 4 ? polish(s, o, f) : { base: f.base, layers: f.layers, score: exact(s, f) };
     out.set(b.score.toFixed(6), b);
   });
   // Shake up the leader and climb again, now judged by lines as well.
@@ -425,6 +478,14 @@ export function shareDesigns(set: PatternSet, targets: Target[], options: Fitted
     });
     return out.sort((a, b) => a.score - b.score).slice(0, own.length + 6);
   });
+}
+
+/** How like the real picture one banner looks, 0-1. */
+export function lookOf(set: PatternSet, t: Target, b: Banner): number {
+  const rgb = set.baseRgb[b.base].slice(), lab = new Float32Array(PX * 3);
+  for (const l of b.layers) blend(rgb, set.patterns[l.pattern], l.color);
+  for (let i = 0; i < PX; i++) rgbToLab(rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2], lab, i * 3);
+  return bannerLook(t.photo, t.stake)(lab);
 }
 
 const SEAM = 1.2;
@@ -486,7 +547,11 @@ export function matchSeams(set: PatternSet, targets: Target[], options: Fitted[]
 }
 
 export const EFFORT = {
-  fast: { beam: 60, rounds: 8 },
-  normal: { beam: 200, rounds: 40 },
-  best: { beam: 400, rounds: 160 },
+  /** For comparing many placements; never the final answer. */
+  probe: { beam: 12, rounds: 0 },
+  /** For choosing between the few best placements. */
+  trial: { beam: 20, rounds: 1 },
+  fast: { beam: 60, rounds: 4 },
+  normal: { beam: 150, rounds: 14 },
+  best: { beam: 300, rounds: 60 },
 } as const;

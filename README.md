@@ -26,6 +26,7 @@ npm run cli -- picture.png --grid 2x2 --out out
 | `--grid` | best fit up to 4 banners, or `COLSxROWS` |
 | `--detail` | `0.5`; 0 is bold shapes only, 1 keeps the most |
 | `--lines` | `1.5`; 0 scores colour only, 4 is almost line art |
+| `--pick` | `1`; which of the finished layouts to write the recipe for |
 | `--fit` | `stretch`, `contain`, `cover` |
 | `--patterns` | `craft` (loom and easily crafted), `free` (loom only), `rare` (all) |
 | `--effort` | `normal`, `fast`, `best` |
@@ -34,11 +35,13 @@ npm run cli -- picture.png --grid 2x2 --out out
 ## How it works
 
 1. **Simplify** (`src/core/simplify.ts`): group colours, drop specks, keep long thin lines, trace to polygons.
-2. **Goal** (`src/core/target.ts`): give each colour a dye, draw the shapes at banner resolution including
-   the bare wall between banners, and weight pixels near lines highest.
-3. **Search** (`src/core/fit.ts`): build layer stacks, then repeatedly swap, move and recolour layers. The
-   score puts lines in the right place ahead of area in the right colour. Finally, pick the combination of
-   banners that lines up best across the gaps.
+2. **Goal** (`src/core/target.ts`): give each colour a dye and keep only the few shapes per banner that
+   layers can draw. Long outlines and rare accent colours rank highest.
+3. **Search** (`src/core/pipeline.ts`, `src/core/fit.ts`): try many small shifts, zooms and bends of the
+   picture so shapes land where patterns are, then finish the best. Lines in the right place count ahead of
+   area in the right colour, and every candidate is compared with the original picture as seen from a
+   distance (`src/core/likeness.ts`). Busy patterns such as bricks are used only where the picture has
+   that texture, and fades only when lines are turned down.
 4. **Export** (`src/core/export.ts`): loom steps, shopping list and commands (Java 1.20.5 or later).
 
 `npm test` runs the tests (after `npm run setup`).

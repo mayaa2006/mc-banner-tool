@@ -1,10 +1,11 @@
 import { loadPatterns, renderWall, type Access, type Layer, type PatternFile, type PatternSet } from '../core/banner.ts';
 import { DYES, labToRgb } from '../core/color.ts';
 import { giveCommand, placeCommands, shoppingList } from '../core/export.ts';
-import { colorMatch, EFFORT, lineMatch, matchSeams, scoreBanner, shareDesigns, type FitOptions, type Fitted } from '../core/fit.ts';
-import { WORK_SIZE } from '../core/pipeline.ts';
+import { EFFORT, scoreBanner, type FitOptions, type Fitted } from '../core/fit.ts';
+import { likeness } from '../core/likeness.ts';
+import { solve, WORK_SIZE, type Solved, type Wanted } from '../core/pipeline.ts';
 import type { Picture } from '../core/simplify.ts';
-import { suggestGrids, type FitMode } from '../core/target.ts';
+import { suggestGrids, targetPicture, type FitMode } from '../core/target.ts';
 import type { Job, Planned } from './worker.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -19,7 +20,7 @@ class Pool {
   private live = new Map<number, Call>();
   private next = 0;
   private all: Worker[] = [];
-  constructor(private file: PatternFile, private size: number) { this.start(); }
+  constructor(private file: PatternFile, readonly size: number) { this.start(); }
   private start() {
     this.free = [];
     for (let i = 0; i < this.size; i++) {
@@ -57,7 +58,7 @@ class Pool {
 // --- State ----------------------------------------------------------------------
 let set: PatternSet, pool: Pool;
 let picture: Picture | null = null, planned: Planned | null = null;
-let banners: Fitted[] = [], locks: boolean[][] = [], doneCols = 1;
+let solved: Solved | null = null, banners: Fitted[] = [], locks: boolean[][] = [], doneCols = 1;
 let dyes: Record<number, number> = {};
 let mask: { width: number; height: number; data: Float32Array } | null = null;
 let run = 0; // increases whenever earlier work stops mattering
@@ -127,8 +128,8 @@ async function replan() {
     if (mine !== run) return;
     planned = p;
   } catch (e) { return say(`Could not simplify the picture. ${(e as Error).message}`); }
-  banners = []; locks = [];
-  $('recipes').hidden = true; $('match').textContent = '';
+  banners = []; locks = []; solved = null;
+  $('recipes').hidden = true; $('layoutBox').hidden = true; $('match').textContent = '';
   $('svg').innerHTML = planned.svg; // built from numbers only
   show($('goal'), planned.goal);
   show($('result'), { width: planned.goal.width, height: planned.goal.height, data: new Uint8ClampedArray(planned.goal.data.length) });
@@ -167,36 +168,57 @@ function setBusy(on: boolean) {
 async function make() {
   if (busy) { run++; pool.reset(); setBusy(false); return say('Stopped.'); }
   if (!planned) return;
-  const mine = ++run, { targets } = planned, { cols } = grid(), part = targets.map(() => 0), started = performance.now();
-  const bar = $<HTMLProgressElement>('bar');
+  const mine = ++run, { cols, rows } = grid(), started = performance.now(), bar = $<HTMLProgressElement>('bar');
+  const { maxLayers, access, lines } = options();
+  const want: Wanted = {
+    cols, rows, maxLayers, access, lines: lines!, mode: $<HTMLSelectElement>('mode').value as FitMode,
+    effort: $<HTMLSelectElement>('effort').value as Wanted['effort'],
+  };
   bar.value = 0;
   setBusy(true);
-  say(`Finding patterns for ${targets.length} banner${targets.length > 1 ? 's' : ''}…`);
+  say('Trying ways to place the picture…');
   try {
-    const fits = await Promise.all(targets.map((target, i) => pool.run<Fitted[]>({ kind: 'fit', target, options: options() }, (p) => {
-      part[i] = p;
-      if (mine === run) bar.value = part.reduce((a, b) => a + b) / part.length;
-    })));
+    const found = await solve(set, planned.source, want, pool.size, (task, onProgress) => pool.run(task, onProgress), (p) => {
+      if (mine !== run) return;
+      bar.value = p;
+      if (p >= 0.5) say('Finishing the best ones…');
+    });
     if (mine !== run) return;
-    banners = matchSeams(set, targets, shareDesigns(set, targets, fits, +input('lines').value), cols);
-    locks = banners.map((b) => b.layers.map(() => false));
     doneCols = cols;
-    draw();
+    $('layoutBox').hidden = false;
+    $('layouts').replaceChildren(...found.map((l, i) => {
+      const b = document.createElement('button'), c = document.createElement('canvas');
+      c.className = 'wall';
+      show(c, renderWall(set, l.banners, cols));
+      b.append(c, `Layout ${i + 1}, ${Math.round(100 * l.likeness)}%`);
+      b.onclick = () => { if (!busy) useLayout(found, i); };
+      return b;
+    }));
+    useLayout(found, 0);
     say(`Done in ${((performance.now() - started) / 1000).toFixed(0)} seconds.`);
   } catch (e) { if (mine === run) say(`The search failed. ${(e as Error).message}`); }
   if (mine === run) setBusy(false);
 }
 
+function useLayout(found: Solved[], n: number) {
+  solved = found[n];
+  banners = [...solved.banners];
+  locks = banners.map((b) => b.layers.map(() => false));
+  show($('goal'), targetPicture(solved.wall));
+  [...$('layouts').children].forEach((el, i) => el.setAttribute('aria-pressed', String(i === n)));
+  draw();
+}
+
 /** Searches one banner again, keeping its locked layers. */
 async function redo(i: number) {
-  if (busy || !planned) return;
+  if (busy || !solved) return;
   const mine = ++run, b = banners[i];
   setBusy(true);
   say(`Searching banner ${i + 1} again…`);
   const locked = { layers: b.layers.map((l, j) => (locks[i][j] ? { ...l } : null)) };
   const bar = $<HTMLProgressElement>('bar');
   try {
-    const [best] = await pool.run<Fitted[]>({ kind: 'fit', target: planned.targets[i], options: { ...options(), locked, seed: 1 + Math.floor(Math.random() * 1e6) } }, (p) => { if (mine === run) bar.value = p; });
+    const [best] = await pool.run<Fitted[]>({ kind: 'fit', target: solved.targets[i], options: { ...options(), locked, seed: 1 + Math.floor(Math.random() * 1e6) } }, (p) => { if (mine === run) bar.value = p; });
     if (mine !== run) return;
     banners[i] = best;
     locks[i] = best.layers.map((_, j) => !!locked.layers[j]);
@@ -209,8 +231,7 @@ async function redo(i: number) {
 // --- Results --------------------------------------------------------------------
 function draw() {
   show($('result'), renderWall(set, banners, doneCols));
-  const pct = (f: typeof lineMatch) => Math.round((100 * banners.reduce((a, b, i) => a + f(set, planned!.targets[i], b), 0)) / banners.length);
-  $('match').textContent = `Lines ${pct(lineMatch)}% matched, colour ${pct(colorMatch)}%`;
+  $('match').textContent = `Looks ${Math.round(100 * likeness(set, solved!.wall, banners, doneCols))}% like the picture from a distance`;
   const shop = shoppingList(set, banners);
   $('shop').textContent = [...shop.banners, ...shop.dyes].map((x) => `${x.count} ${x.name}`).concat(shop.items).join(', ');
   $('recipes').hidden = false;
@@ -222,10 +243,10 @@ function card(b: Fitted, i: number): HTMLElement {
   el.className = 'card';
   show(c, renderWall(set, [b], 1));
   const h = document.createElement('h3');
-  h.textContent = planned!.targets.length > 1 ? `Row ${Math.floor(i / doneCols) + 1}, column ${(i % doneCols) + 1}` : 'Banner';
+  h.textContent = banners.length > 1 ? `Row ${Math.floor(i / doneCols) + 1}, column ${(i % doneCols) + 1}` : 'Banner';
   const list = document.createElement('ol');
   const change = (layers: Layer[], base = b.base) => {
-    banners[i] = { base, layers, score: scoreBanner(set, planned!.targets[i], { base, layers }) };
+    banners[i] = { base, layers, score: scoreBanner(set, solved!.targets[i], { base, layers }) };
     draw();
   };
   const row = (...parts: (Node | string)[]) => { const li = document.createElement('li'); li.append(...parts); return li; };

@@ -4,9 +4,10 @@ import { loadPatterns, PX, renderBanner, renderWall, type Banner } from '../src/
 import { DYES, rgbToLab } from '../src/core/color.ts';
 import { giveCommand, placeCommands, shoppingList } from '../src/core/export.ts';
 import { colorMatch, EFFORT, fitBanner, lineMatch, matchSeams, scoreBanner, shareDesigns } from '../src/core/fit.ts';
-import { plan } from '../src/core/pipeline.ts';
+import { perform, plan, solve } from '../src/core/pipeline.ts';
+import { likeness } from '../src/core/likeness.ts';
 import { simplify, type Picture } from '../src/core/simplify.ts';
-import { suggestGrids, wallTarget, type Target } from '../src/core/target.ts';
+import { makeSource, suggestGrids, wallTarget, type Target, type TargetOptions } from '../src/core/target.ts';
 
 const file = new URL('../public/patterns.json', import.meta.url);
 if (!existsSync(file)) throw new Error('Run "npm run setup" before the tests.');
@@ -22,10 +23,14 @@ const draw = (width: number, height: number, f: (x: number, y: number) => number
   }
   return { width, height, data };
 };
+const place = (pic: Picture, cols: number, rows: number, opt: TargetOptions, detail = 0.5, unit = 5) => {
+  const v = simplify(pic, detail, unit);
+  return { v, wall: wallTarget(makeSource(v, pic, cols, rows, opt), cols, rows, opt.mode) };
+};
 const targetOf = (b: Banner): Target => {
   const rgb = renderBanner(set, b), lab = new Float32Array(PX * 3), one = new Float32Array(PX).fill(1);
   for (let i = 0; i < PX; i++) rgbToLab(rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2], lab, i * 3);
-  return { lab, weight: one, care: one, dyes: [...new Set([b.base, ...b.layers.map((l) => l.color)])] };
+  return { lab, photo: lab, stake: one, weight: one, care: one, dyes: [...new Set([b.base, ...b.layers.map((l) => l.color)])] };
 };
 
 test('all 42 patterns load; layers cover and tint as in the game', () => {
@@ -73,19 +78,18 @@ test('obeys layer limit, allowed patterns and locks', () => {
 
 test('simplified shapes share edges: every point is covered', () => {
   const pic = draw(200, 300, (x, y) => (Math.hypot(x - 90, y - 100) < 50 ? 0xc02020 : y > 180 + x / 5 ? 0x2040c0 : 0xf0e0b0));
-  const v = simplify(pic, 0.5, 5);
+  const { v, wall } = place(pic, 2, 2, { mode: 'stretch', fadeBackground: false });
   expect(v.regions).toHaveLength(3);
-  const wall = wallTarget(v, 2, 2, { mode: 'stretch', fadeBackground: false });
-  expect(Math.min(...wall.weight)).toBeGreaterThan(0.15); // uncovered points would get 0.1 or less
+  expect(wall.lost).toBe(0);
 });
 
 test('only small leftover corners are ignored, not a real background', () => {
   const corner = (r: number) => {
-    const v = simplify(draw(200, 400, (x, y) => (x + y < r ? 0x000000 : 0xf0c040)), 0.5, 9);
-    return wallTarget(v, 1, 1, { mode: 'stretch', fadeBackground: true }).care[0];
+    const { stake } = place(draw(200, 400, (x, y) => (x + y < r ? 0x000000 : 0xf0c040)), 1, 1, { mode: 'stretch', fadeBackground: true }, 0.5, 9).wall;
+    return stake[0] / stake[stake.length - 1];
   };
-  expect(corner(80)).toBeLessThan(0.3);
-  expect(corner(300)).toBeGreaterThanOrEqual(1);
+  expect(corner(80)).toBeLessThan(0.6);
+  expect(corner(300)).toBeGreaterThan(0.9);
 });
 
 test('thin long lines survive simplification', () => {
@@ -119,3 +123,21 @@ test('mirrored pictures can share a mirrored design', () => {
   const [, best] = shareDesigns(set, [targetOf(left), targetOf(right)], [[{ ...left, score: 0 }], [plain]]);
   expect(best[0].layers).toEqual(right.layers);
 });
+
+test('scattered brickwork does not pass for a picture with lines', () => {
+  // An arch-like picture: blue surround, pale middle. The old score was fooled by bricks here.
+  const pic = draw(200, 400, (x, y) => (x < 68 || x > 132 || y < 135 ? 0x3c44aa : 0xf4f0e0));
+  const { wall } = place(pic, 1, 1, { mode: 'stretch', fadeBackground: true });
+  const arch = { base: dye('white'), layers: [layer('stripe_left', 'blue'), layer('stripe_right', 'blue'), layer('stripe_top', 'blue')] };
+  const bricks = { base: dye('white'), layers: [layer('bricks', 'blue')] };
+  expect(likeness(set, wall, [arch], 1)).toBeGreaterThan(likeness(set, wall, [bricks], 1) + 0.3);
+});
+
+test('placement search moves a disc onto the circle pattern, and avoids busy patterns', async () => {
+  const pic = draw(200, 400, (x, y) => (Math.hypot(x - 100, y - 185) < 56 ? 0xb02e26 : 0xf4f0e0));
+  const want = { cols: 1, rows: 1, mode: 'stretch', maxLayers: 6, access: 'craft', lines: 1.5, effort: 'fast' } as const;
+  const p = plan(set, pic, 1, 1, 0.5, { mode: 'stretch', fadeBackground: true });
+  const [s] = await solve(set, p.source, want, 1, async (t) => perform(set, t));
+  expect(s.likeness).toBeGreaterThan(0.8);
+  expect(s.banners[0].layers.map((l) => set.patterns[l.pattern].id)).toContain('circle');
+}, 60000);
