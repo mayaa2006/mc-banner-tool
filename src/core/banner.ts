@@ -4,8 +4,10 @@ export const BW = 20, BH = 40, PX = BW * BH;
 /** Bare wall between neighbouring wall banners, in banner pixels (the flag is drawn at 2/3 scale). */
 export const GAP_X = 4, GAP_Y = 8;
 export const SURVIVAL_LAYERS = 6;
-/** The game stops drawing layers after this many, even for banners made with commands. */
+/** The unmodded game stops drawing layers after this many, even for banners made with commands. */
 export const MAX_LAYERS = 16;
+/** The most this tool will use, for games with a mod that lifts the drawing limit. */
+export const MODDED_LAYERS = 30;
 
 export type Access = 'free' | 'craft' | 'rare';
 export interface PatternFile {
@@ -61,10 +63,10 @@ export function loadPatterns(file: PatternFile): PatternSet {
   return { version: file.version, patterns, baseRgb: base.rgb, baseLab: base.lab };
 }
 
-/** Draws a banner as the game does: tinted layers, alpha blended in sRGB. Returns 0-255 RGB floats. */
+/** Draws a banner as the game does (past 16 layers, only with a mod): tinted layers, alpha blended in sRGB. Returns 0-255 RGB floats. */
 export function renderBanner(set: PatternSet, b: Banner): Float32Array {
   const out = set.baseRgb[b.base].slice();
-  for (const { pattern, color } of b.layers.slice(0, MAX_LAYERS)) blend(out, set.patterns[pattern], color);
+  for (const { pattern, color } of b.layers) blend(out, set.patterns[pattern], color);
   return out;
 }
 

@@ -2,7 +2,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 import { loadPatterns, PX, renderBanner, renderWall, type Banner } from '../src/core/banner.ts';
 import { DYES, rgbToLab } from '../src/core/color.ts';
-import { giveCommand, placeCommands, shoppingList } from '../src/core/export.ts';
+import { deepSearch, deepViews, dyeViews } from '../src/core/deep.ts';
+import { giveCommand, oldGiveCommand, placeCommands, shoppingList } from '../src/core/export.ts';
 import { colorMatch, EFFORT, fitBanner, lineMatch, matchSeams, scoreBanner, shareDesigns } from '../src/core/fit.ts';
 import { perform, plan, solve } from '../src/core/pipeline.ts';
 import { likeness } from '../src/core/likeness.ts';
@@ -141,3 +142,23 @@ test('placement search moves a disc onto the circle pattern, and avoids busy pat
   expect(s.likeness).toBeGreaterThan(0.8);
   expect(s.banners[0].layers.map((l) => set.patterns[l.pattern].id)).toContain('circle');
 }, 60000);
+
+test('the deep search keeps to its limits, scores what it returns and finds a simple banner', () => {
+  const rgb = renderBanner(set, { base: dye('white'), layers: [layer('triangle_bottom', 'blue'), layer('stripe_top', 'red')] });
+  const pic = draw(100, 200, (x, y) => { const o = (((y / 5) | 0) * 20 + ((x / 5) | 0)) * 3; return ((rgb[o] | 0) << 16) | ((rgb[o + 1] | 0) << 8) | (rgb[o + 2] | 0); });
+  const lab = (id: string) => { const m = [0, 0, 0], h = DYES[dye(id)].hex; rgbToLab(h >> 16, (h >> 8) & 255, h & 255, m); return { lab: m, dye: dye(id) }; };
+  const search = deepSearch(set, dyeViews(set, deepViews(pic), ['white', 'blue', 'red'].map(lab)));
+  const o = { maxLayers: 4, allowed: set.patterns.map((_, i) => i), dyes: [dye('white'), dye('blue'), dye('red')], lines: 1, steps: 60000, seed: 3 };
+  const a = search(o), again = search({ ...o, steps: 1, start: a.banner, view: a.view, hot: 1e-6, cold: 1e-7 });
+  expect(a.banner.layers.length).toBeLessThanOrEqual(4);
+  expect(again.loss).toBeCloseTo(a.loss, 4);
+  const made = renderBanner(set, a.banner);
+  let off = 0;
+  for (let i = 0; i < PX; i++) if (Math.hypot(made[i * 3] - rgb[i * 3], made[i * 3 + 1] - rgb[i * 3 + 1], made[i * 3 + 2] - rgb[i * 3 + 2]) > 60) off++;
+  expect(off / PX).toBeLessThan(0.04);
+}, 60000);
+
+test('commands for older versions use the short pattern names', () => {
+  expect(oldGiveCommand(set, { base: dye('white'), layers: [layer('bricks', 'light_blue')] })).toBe('/give @p white_banner{BlockEntityTag:{Patterns:[{Pattern:"bri",Color:3}]}}');
+  expect(oldGiveCommand(set, { base: dye('white'), layers: [layer('flow', 'red')] })).toBeNull();
+});

@@ -9,7 +9,8 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "cli": "node src/cli.ts"
+    "cli": "node src/cli.ts",
+    "deep": "node src/deep-cli.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

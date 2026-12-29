@@ -17,6 +17,22 @@ const layers = (set: PatternSet, b: Banner) =>
 export const giveCommand = (set: PatternSet, b: Banner) =>
   `/give @p ${DYES[b.base].id}_banner[banner_patterns=[${layers(set, b)}]]`;
 
+// Short names from before Java 1.20.5. Flow and Guster did not exist yet.
+const OLD: Record<string, string> = {
+  border: 'bo', bricks: 'bri', circle: 'mc', creeper: 'cre', cross: 'cr', curly_border: 'cbo', diagonal_left: 'ld', diagonal_right: 'rud',
+  diagonal_up_left: 'lud', diagonal_up_right: 'rd', flower: 'flo', globe: 'glb', gradient: 'gra', gradient_up: 'gru', half_horizontal: 'hh',
+  half_horizontal_bottom: 'hhb', half_vertical: 'vh', half_vertical_right: 'vhr', mojang: 'moj', piglin: 'pig', rhombus: 'mr', skull: 'sku',
+  small_stripes: 'ss', square_bottom_left: 'bl', square_bottom_right: 'br', square_top_left: 'tl', square_top_right: 'tr', straight_cross: 'sc',
+  stripe_bottom: 'bs', stripe_center: 'cs', stripe_downleft: 'dls', stripe_downright: 'drs', stripe_left: 'ls', stripe_middle: 'ms',
+  stripe_right: 'rs', stripe_top: 'ts', triangle_bottom: 'bt', triangle_top: 'tt', triangles_bottom: 'bts', triangles_top: 'tts',
+};
+/** For Java 1.20.4 and earlier; null if the banner uses a pattern from later. */
+export function oldGiveCommand(set: PatternSet, b: Banner): string | null {
+  const codes = b.layers.map((l) => OLD[set.patterns[l.pattern].id]);
+  if (codes.some((c) => !c)) return null;
+  return `/give @p ${DYES[b.base].id}_banner{BlockEntityTag:{Patterns:[${codes.map((c, i) => `{Pattern:"${c}",Color:${b.layers[i].color}}`).join(',')}]}}`;
+}
+
 /** Hangs the whole design on a wall: stand facing north, with the wall one block in front of the banners. */
 export function placeCommands(set: PatternSet, banners: Banner[], cols: number): string[] {
   const rows = Math.ceil(banners.length / cols);

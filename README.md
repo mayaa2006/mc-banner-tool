@@ -32,6 +32,19 @@ npm run cli -- picture.png --grid 2x2 --out out
 | `--effort` | `normal`, `fast`, `best` |
 | `--layers` | `6` (survival limit), up to 16 with commands |
 
+### One banner, as close as it gets
+
+```
+npm run deep -- picture.png --layers 16 --minutes 5 --out out
+```
+
+Spends minutes on a single banner, using all patterns, and compares every pixel with the real picture.
+`--layers` goes up to 30, but **the unmodded game draws only the first 16**. Mods that merely raise the loom
+limit, such as Infinite Banner Patterns, do not change that; "Limitless" Banners (26.1 and later) does.
+`--dyes "0=white 1=yellow"` overrides the colour choices it prints, `--rare` (default 1) says how much small,
+unusual colours count, `--from out/found.json`
+improves on earlier results, for instance with more layers, and `--old` keeps to patterns that exist in 1.20.4 and earlier.
+
 ## How it works
 
 1. **Simplify** (`src/core/simplify.ts`): group colours, drop specks, keep long thin lines, trace to polygons.
@@ -45,3 +58,5 @@ npm run cli -- picture.png --grid 2x2 --out out
 4. **Export** (`src/core/export.ts`): loom steps, shopping list and commands (Java 1.20.5 or later).
 
 `npm test` runs the tests (after `npm run setup`).
+
+`src/core/deep.c` is the inner loop of the deep search. After changing it, run `scripts/build-deep.sh`.
