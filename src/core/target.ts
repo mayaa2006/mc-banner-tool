@@ -55,20 +55,30 @@ export function matchDyes(v: VectorImage, set: PatternSet): { swatches: Swatch[]
     const cs = Math.hypot(s.lab[1], s.lab[2]), cd = Math.hypot(d[1], d[2]);
     const hue = 2 * Math.sqrt(cs * cd) * Math.sin(Math.abs(angle(s.lab, d)) / 2);
     const sat = cd - cs;
-    return (s.lab[0] - d[0]) ** 2 + 1.5 * hue ** 2 + (sat > 0 ? 0.5 : 1) * sat ** 2;
+    return (s.lab[0] - d[0]) ** 2 + 3 * hue ** 2 + (sat > 0 ? 0.5 : 2.5) * sat ** 2;
   }));
   const cost = (i: number, d: number) => {
     let e = size[i] * own[i][d];
     swatches.forEach((q, j) => {
       if (j === i) return;
       const lost = Math.max(0, Math.min(0.35, dist(swatches[i].lab, q.lab)) - dist(dyes[d], dyes[q.dye]));
-      e += 25 * size[i] ** 2 * size[j] * lost ** 2;
+      e += 60 * size[i] ** 2 * size[j] ** 2 * lost ** 2;
     });
     return e;
   };
   const best = (f: (d: number) => number) => dyes.reduce((b, _, d) => (f(d) < f(b) ? d : b), 0);
-  swatches.forEach((s, i) => { s.dye = best((d) => own[i][d]); });
-  for (let pass = 0; pass < 10; pass++) swatches.forEach((s, i) => { s.dye = best((d) => cost(i, d)); });
+  const settle = () => { for (let pass = 0; pass < 6; pass++) swatches.forEach((s, i) => { s.dye = best((d) => cost(i, d)); }); };
+  // Colours settle one at a time and can get stuck, so start from every pairing of the two biggest.
+  const big = swatches.map((_, i) => i).sort((a, b) => size[b] - size[a]).slice(0, 2);
+  let found: number[] = [], low = Infinity;
+  for (let k = 0; k < dyes.length ** 2; k++) {
+    swatches.forEach((s, i) => { s.dye = best((d) => own[i][d]); });
+    big.forEach((i, n) => { swatches[i].dye = n ? k % dyes.length : (k / dyes.length) | 0; });
+    settle();
+    const e = swatches.reduce((sum, s, i) => sum + cost(i, s.dye) + size[i] * own[i][s.dye], 0);
+    if (e < low) { low = e; found = swatches.map((s) => s.dye); }
+  }
+  swatches.forEach((s, i) => { s.dye = found[i]; });
   return { swatches, of };
 }
 
@@ -221,7 +231,7 @@ export function wallTarget(src: Source, cols: number, rows: number, mode: FitMod
   };
   // What matters is settled before shapes are dropped, so that dropping one cannot hide its loss.
   const stake = new Float32Array(w * h);
-  reduce(9);
+  reduce(24);
   attention(stake);
   reduce(budget);
   for (let i = 0; i < w * h; i++) lab.set(colorOf(ids[i]), i * 3);

@@ -51,7 +51,8 @@ function worth(set: PatternSet, wall: WallTarget, banners: Banner[], cols: numbe
 const EFFORTS = { fast: { probes: 64, trials: 4, finals: 2 }, normal: { probes: 192, trials: 9, finals: 3 }, best: { probes: 512, trials: 32, finals: 5 } };
 /** Furthest each nudge may go. The whole picture stays in view, give or take a thin edge. */
 const REACH: Placement = { dx: 0.05, dy: 0.05, zx: 0.04, zy: 0.04, bx: 0.06, by: 0.06 };
-export const BUDGETS = [3, 4, 5, 7];
+/** Shapes to keep per banner: more layers can draw more of them. */
+const budgets = (layers: number) => [0.5, 0.67, 0.84, 1.17].map((k) => Math.max(2, Math.round(k * layers)));
 
 export interface Solved { banners: Fitted[]; wall: WallTarget; targets: Target[]; likeness: number; at: Placement; budget: number }
 
@@ -81,7 +82,7 @@ export async function solve(
     }));
     return (await Promise.all(parts)).flat();
   };
-  const wide = BUDGETS.flatMap((budget) => Array.from({ length: probes / 8 }, (_, i) => ({ at: i ? nudge(AS_IS, 1) : AS_IS, budget })));
+  const wide = budgets(maxLayers).flatMap((budget) => Array.from({ length: probes / 8 }, (_, i) => ({ at: i ? nudge(AS_IS, 1) : AS_IS, budget })));
   let all = await probe(wide, 0, 0.2);
   const top = () => all.sort((a, b) => b.score - a.score);
   // Then look closer around the leaders.
@@ -102,7 +103,7 @@ export async function solve(
   const options: FitOptions = { maxLayers, access, lines, keep: 12, ...EFFORT[want.effort] };
   const finished = await Promise.all(picks.map(async (c, n) => {
     // A plain banner is best with few shapes, a busy one with more: try both and let each choose.
-    const tries = await Promise.all([c.budget, c.budget + 2].map(async (budget, k) => {
+    const tries = await Promise.all([c.budget, c.budget + Math.max(2, Math.round(maxLayers / 3))].map(async (budget, k) => {
       const wall = wallTarget(source, cols, rows, mode, c.at, budget), targets = splitTarget(wall, cols, rows, set);
       const fits = await Promise.all(targets.map((target, i) => run({ kind: 'fit', target, options }, (p) => {
         part[(n * VARIANTS + k) * targets.length + i] = p;

@@ -346,6 +346,8 @@ function improve(s: Search, o: FitOptions, st: State, passes = 30): State {
       for (let at = 0; at <= rest.length; at++) {
         // With locks, positions must not shift: only same-place swaps, or adding on top.
         if (anyLock && at !== (r < 0 ? rest.length : r)) continue;
+        // In tall stacks a layer rarely needs to travel far; trying every place would take minutes.
+        if (o.maxLayers > 8 && r >= 0 && Math.abs(at - r) > 1 && at !== rest.length) continue;
         const { see, add } = overlay(s.set, rest.slice(at)), below = paint(s.set, cur.base, rest.slice(0, at));
         const slot = new Slot(s, below, see, add);
         if (at === 0 && r >= 0 && !anyLock) {
