@@ -7,7 +7,7 @@ export const SURVIVAL_LAYERS = 6;
 /** The unmodded game stops drawing layers after this many, even for banners made with commands. */
 export const MAX_LAYERS = 16;
 /** The most this tool will use, for games with a mod that lifts the drawing limit. */
-export const MODDED_LAYERS = 30;
+export const MODDED_LAYERS = 64;
 
 export type Access = 'free' | 'craft' | 'rare';
 export interface PatternFile {

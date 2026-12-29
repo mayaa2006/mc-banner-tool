@@ -1,12 +1,12 @@
-// npm run deep -- picture.png [--layers 16] [--minutes 5] [--rare 1] [--lines 1] [--dyes "0=white 1=yellow"] [--old] [--from out/found.json] [--out out]
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+// npm run deep -- picture.png [--layers 16] [--minutes 5] [--rare 1] [--lines 1] [--dyes "0=white 1=yellow"] [--old] [--from out/found.json] [--goals folder] [--breed 3] [--out out]
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { parseArgs } from 'node:util';
 import { Worker } from 'node:worker_threads';
 import sharp from 'sharp';
 import { loadPatterns, MAX_LAYERS, MODDED_LAYERS, renderWall } from './core/banner.ts';
 import { DYES, labToRgb } from './core/color.ts';
-import { deepViews, dyeViews, type DeepOptions, type DeepResult } from './core/deep.ts';
+import { deepViews, drawnView, dyeViews, type DeepOptions, type DeepResult } from './core/deep.ts';
 import { giveCommand, loomSteps, oldGiveCommand } from './core/export.ts';
 import { plan, WORK_SIZE } from './core/pipeline.ts';
 
@@ -15,17 +15,17 @@ const { values: v, positionals } = parseArgs({
   options: {
     layers: { type: 'string', default: '16' }, minutes: { type: 'string', default: '5' }, rare: { type: 'string', default: '1' }, lines: { type: 'string', default: '1' },
     steps: { type: 'string', default: '6' }, seed: { type: 'string', default: '1' }, detail: { type: 'string', default: '0.7' },
-    dyes: { type: 'string', default: '' }, from: { type: 'string', default: '' }, old: { type: 'boolean', default: false }, out: { type: 'string', default: 'out' },
+    dyes: { type: 'string', default: '' }, from: { type: 'string', default: '' }, goals: { type: 'string', default: '' }, breed: { type: 'string', default: '0' }, old: { type: 'boolean', default: false }, out: { type: 'string', default: 'out' },
   },
 });
 const fail = (m: string): never => { console.error(m); process.exit(1); };
-const number = (name: 'layers' | 'minutes' | 'rare' | 'lines' | 'steps' | 'seed' | 'detail', low: number, high: number) => {
+const number = (name: 'layers' | 'minutes' | 'rare' | 'lines' | 'steps' | 'seed' | 'detail' | 'breed', low: number, high: number) => {
   const x = Number(v[name]);
   return x >= low && x <= high ? x : fail(`--${name} must be from ${low} to ${high}`);
 };
 if (!positionals[0]) fail('Usage: npm run deep -- picture.png [--layers 16] [--minutes 5] [--out out]');
 const maxLayers = Math.round(number('layers', 1, MODDED_LAYERS)), minutes = number('minutes', 0, 600), rare = number('rare', 0, 2), lines = number('lines', 0, 10);
-const steps = Math.round(number('steps', 0.01, 200) * 1e6), detail = number('detail', 0, 1);
+const steps = Math.round(number('steps', 0.01, 200) * 1e6), detail = number('detail', 0, 1), breed = number('breed', 0, 600);
 let seed = Math.round(number('seed', 0, 1e6));
 const path = new URL('../public/patterns.json', import.meta.url);
 if (!existsSync(path)) fail('Run "npm run setup" first to download the banner patterns.');
@@ -40,12 +40,19 @@ for (const part of v.dyes.split(/[\s,]+/).filter(Boolean)) {
 }
 const { swatches } = plan(set, picture, 1, 1, detail, { mode: 'stretch', fadeBackground: true }, chosen);
 console.log(swatches.map((s, i) => `${i}: rgb(${labToRgb(...s.lab)}) -> ${DYES[s.dye].name}`).join('\n'));
-const views = dyeViews(set, deepViews(picture), swatches, rare), dyes = [...new Set(swatches.map((s) => s.dye))];
+// Goals drawn by hand (20x40 PNGs, opacity = importance) take the picture's place. The search picks whichever it can match best.
+const drawn = v.goals ? await Promise.all(readdirSync(v.goals).filter((f) => f.endsWith('.png')).sort().slice(0, 256).map(async (f) => {
+  const g = await sharp(`${v.goals}/${f}`).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  if (g.info.width !== 20 || g.info.height !== 40) fail(`${f} must be 20 by 40 pixels`);
+  return drawnView(set, g.data, Number(/-h([\d.]+)\.png$/.exec(f)?.[1] ?? 0));
+})) : [];
+const views = drawn.length ? drawn.map((d) => d.view) : dyeViews(set, deepViews(picture), swatches, rare);
+const dyes = [...new Set(drawn.length ? drawn.flatMap((d) => d.dyes) : swatches.map((s) => s.dye))];
 // Fades would let it blend everything to mud; the newest two patterns are left out on request.
 const allowed = set.patterns.map((_, i) => i).filter((i) => !set.patterns[i].id.startsWith('gradient') && !(v.old && ['flow', 'guster'].includes(set.patterns[i].id)));
 
 // Earlier results to improve on: heated only a little, so their design survives.
-const starts: DeepResult[] = v.from ? JSON.parse(readFileSync(v.from, 'utf8')) : [], warm = [0.003, 0.006, 0.01, 0.015];
+const starts: DeepResult[] = v.from ? v.from.split(',').flatMap((f) => JSON.parse(readFileSync(f, 'utf8'))) : [], warm = [0.003, 0.006, 0.01, 0.015];
 let turn = 0;
 const found: DeepResult[] = [], started = Date.now();
 await Promise.all(Array.from({ length: availableParallelism() }, () => new Promise<void>((done, failed) => {
@@ -67,6 +74,32 @@ await Promise.all(Array.from({ length: availableParallelism() }, () => new Promi
   go();
 })));
 found.sort((a, b) => a.loss - b.loss);
+// Attempts often get different parts right: splice them, refine the offspring, keep the fittest.
+if (breed) {
+  let parents = found.slice(), births = 0;
+  const t0 = Date.now(), chance = () => Math.random();
+  const trim = () => { parents = parents.sort((a, b) => a.loss - b.loss).filter((r, i, l) => i === 0 || r.loss > l[i - 1].loss + 1e-4).slice(0, 24); };
+  trim();
+  await Promise.all(Array.from({ length: availableParallelism() }, () => new Promise<void>((done, failed) => {
+    const w = new Worker(new URL('./deep-worker.ts', import.meta.url), { workerData: { file, views } });
+    const go = () => {
+      const a = Math.floor(parents.length * chance() ** 1.5);
+      let b = Math.floor(parents.length * chance());
+      if (b === a) b = (a + 1) % parents.length;
+      w.postMessage({ maxLayers, allowed, dyes, lines, steps: Math.round(steps / 8), seed: seed++, parents: [parents[a], parents[b]], hot: [0.001, 0.003, 0.006, 0.012][births++ % 4] } satisfies DeepOptions);
+    };
+    w.on('error', failed);
+    w.on('message', (r: DeepResult) => {
+      found.push(r);
+      if (r.loss < parents[0].loss - 1e-5) console.log(`Offspring ${births}: ${r.loss.toFixed(4)} with ${r.banner.layers.length} layers, ${Math.round((Date.now() - t0) / 1000)}s`);
+      parents.push(r);
+      trim();
+      if (Date.now() - t0 < breed * 60000) go(); else w.terminate().then(() => done());
+    });
+    go();
+  })));
+  found.sort((a, b) => a.loss - b.loss);
+}
 const best = found.filter((r, i) => i === 0 || r.loss > found[i - 1].loss + 1e-5).slice(0, 6);
 
 mkdirSync(v.out, { recursive: true });

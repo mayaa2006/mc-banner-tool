@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 import { loadPatterns, PX, renderBanner, renderWall, type Banner } from '../src/core/banner.ts';
 import { DYES, rgbToLab } from '../src/core/color.ts';
-import { deepSearch, deepViews, dyeViews } from '../src/core/deep.ts';
+import { deepSearch, deepViews, drawnView, dyeViews } from '../src/core/deep.ts';
 import { giveCommand, oldGiveCommand, placeCommands, shoppingList } from '../src/core/export.ts';
 import { colorMatch, EFFORT, fitBanner, lineMatch, matchSeams, scoreBanner, shareDesigns } from '../src/core/fit.ts';
 import { perform, plan, solve } from '../src/core/pipeline.ts';
@@ -156,6 +156,15 @@ test('the deep search keeps to its limits, scores what it returns and finds a si
   let off = 0;
   for (let i = 0; i < PX; i++) if (Math.hypot(made[i * 3] - rgb[i * 3], made[i * 3 + 1] - rgb[i * 3 + 1], made[i * 3 + 2] - rgb[i * 3 + 2]) > 60) off++;
   expect(off / PX).toBeLessThan(0.04);
+}, 60000);
+
+test('splicing two banners combines what each got right', () => {
+  const rgb = renderBanner(set, { base: dye('white'), layers: [layer('stripe_top', 'red'), layer('stripe_bottom', 'blue')] });
+  const { view, dyes } = drawnView(set, Float32Array.from({ length: PX * 4 }, (_, i) => (i % 4 === 3 ? 255 : rgb[((i / 4) | 0) * 3 + (i % 4)])));
+  const half = (l: ReturnType<typeof layer>) => ({ banner: { base: dye('white'), layers: [l] }, loss: 1, view: 0 });
+  const child = deepSearch(set, [view])({ maxLayers: 40, allowed: [0], dyes, lines: 1, steps: 1, seed: 1, hot: 1e-6, cold: 1e-7, parents: [half(layer('stripe_top', 'red')), half(layer('stripe_bottom', 'blue'))] });
+  expect(child.banner.layers).toEqual(expect.arrayContaining([layer('stripe_top', 'red'), layer('stripe_bottom', 'blue')]));
+  expect(child.loss).toBeLessThan(0.05);
 }, 60000);
 
 test('commands for older versions use the short pattern names', () => {

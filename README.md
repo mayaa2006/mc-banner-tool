@@ -39,11 +39,14 @@ npm run deep -- picture.png --layers 16 --minutes 5 --out out
 ```
 
 Spends minutes on a single banner, using all patterns, and compares every pixel with the real picture.
-`--layers` goes up to 30, but **the unmodded game draws only the first 16**. Mods that merely raise the loom
-limit, such as Infinite Banner Patterns, do not change that; "Limitless" Banners (26.1 and later) does.
+`--layers` goes up to 64, but **the unmodded game draws only the first 16**. Mods that merely raise the loom
+limit, such as Infinite Banner Patterns, do not change that; "Limitless" Banners (26.1 and later) does,
+once `maxPatterns` in its `limitless-banners.json` is raised from 16.
 `--dyes "0=white 1=yellow"` overrides the colour choices it prints, `--rare` (default 1) says how much small,
 unusual colours count, `--from out/found.json`
-improves on earlier results, for instance with more layers, and `--old` keeps to patterns that exist in 1.20.4 and earlier.
+improves on earlier results, for instance with more layers, `--breed 5` spends five more
+minutes splicing the best attempts together, `--goals folder` aims at 20x40 pictures you drew yourself (opacity
+says how much a pixel matters; several files let the search pick the easiest), and `--old` keeps to patterns that exist in 1.20.4 and earlier.
 
 ## How it works
 

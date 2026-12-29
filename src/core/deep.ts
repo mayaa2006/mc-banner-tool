@@ -11,6 +11,10 @@ export interface View {
   dx: number; dy: number; zx: number; zy: number; lab: Float32Array;
   /** How much each pixel matters. */
   heed?: Float32Array;
+  /** The same, but used as is: for goals drawn by hand. */
+  exact?: Float32Array;
+  /** Handicap for this view, 0 for none. */
+  handicap?: number;
 }
 export interface DeepOptions {
   maxLayers: number;
@@ -24,6 +28,8 @@ export interface DeepOptions {
   seed: number;
   start?: Banner;
   view?: number;
+  /** Two banners to splice and use as the start. */
+  parents?: [DeepResult, DeepResult];
   /** Starting and final temperature. */
   hot?: number;
   cold?: number;
@@ -74,6 +80,20 @@ export function dyeViews(set: PatternSet, views: View[], swatches: { lab: ArrayL
   });
 }
 
+/** A goal drawn by hand: 20x40 RGBA, where opacity says how much each pixel matters. */
+export function drawnView(set: PatternSet, rgba: ArrayLike<number>, handicap = 0): { view: View; dyes: number[] } {
+  const flat = set.baseLab.map((l) => [0, 1, 2].map((c) => { let t = 0; for (let i = 0; i < PX; i++) t += l[i * 3 + c] / PX; return t; }));
+  const lab = new Float32Array(PX * 3), exact = new Float32Array(PX), one = [0, 0, 0], used = new Set<number>();
+  for (let i = 0; i < PX; i++) {
+    rgbToLab(rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2], one);
+    const far = flat.map((f) => (f[0] - one[0]) ** 2 + (f[1] - one[1]) ** 2 + (f[2] - one[2]) ** 2), dye = far.indexOf(Math.min(...far));
+    lab.set(flat[dye], i * 3);
+    exact[i] = rgba[i * 4 + 3] / 255 + 0.002;
+    used.add(dye);
+  }
+  return { view: { dx: 0, dy: 0, zx: 0, zy: 0, lab, exact, handicap }, dyes: [...used] };
+}
+
 /** The commonest colour in a pixel's patch. A plain average would turn thin lines and borders to mud. */
 function main(cell: Float32Array, out: Float32Array, at: number): void {
   let best = -1, from = 0;
@@ -93,7 +113,8 @@ function main(cell: Float32Array, out: Float32Array, at: number): void {
 }
 
 /** How much each pixel counts: half shared evenly, half to figures and rare colours. */
-function weigh({ lab, heed }: View, asked?: Float32Array): Float32Array {
+function weigh({ lab, heed, exact }: View, asked?: Float32Array): Float32Array {
+  if (exact) { const t = exact.reduce((a, b) => a + b, 0); return exact.map((x) => x / t); }
   const wide = lab.slice(), out = new Float32Array(PX);
   for (let k = 0; k < 6; k++) smooth(wide);
   let sum = 0;
@@ -129,23 +150,31 @@ export function deepSearch(set: PatternSet, views: View[], heed?: Float32Array):
     for (let d = 0; d < 16; d++) for (let c = 0; c < 3; c++) tint[((n * 16 + d) * PX + i) * 4 + c] = p.rgb[d][k * 3 + c];
   }));
   for (let r = 0, o = 0; r < N; r++) for (let g = 0; g < N; g++) for (let b = 0; b < N; b++, o += 4) rgbToLab((r * 255) / (N - 1), (g * 255) / (N - 1), (b * 255) / (N - 1), table, o);
-  const goal = floats('p_goal', 96 * PX * 4), weight = floats('p_weight', 96 * PX), penalty = floats('p_penalty', 96), slots = ints('p_slots', 34);
+  const goal = floats('p_goal', 256 * PX * 4), weight = floats('p_weight', 256 * PX), penalty = floats('p_penalty', 256), slots = ints('p_slots', 66);
   views.forEach((v, n) => {
     for (let i = 0; i < PX * 3; i++) goal[(n * PX + ((i / 3) | 0)) * 4 + (i % 3)] = v.lab[i];
     weight.set(weigh(v, heed), n * PX);
-    penalty[n] = 1 + 0.4 * (Math.abs(v.zx) + Math.abs(v.zy) + 0.5 * Math.abs(v.dx) + 0.5 * Math.abs(v.dy));
+    penalty[n] = 1 + (v.handicap ?? 0) + 0.4 * (Math.abs(v.zx) + Math.abs(v.zy) + 0.5 * Math.abs(v.dx) + 0.5 * Math.abs(v.dy));
   });
   return (o) => {
     const dyes = o.dyes ?? Array.from({ length: 16 }, (_, i) => i);
     ints('p_allowed', 64).set(o.allowed);
     ints('p_dyes', 16).set(dyes);
-    if (o.start) {
+    if (o.parents) {
+      const spot = ints('p_parents', 132);
+      o.parents.forEach((p, n) => {
+        spot[n * 66] = p.banner.base;
+        spot[n * 66 + 1] = p.view;
+        p.banner.layers.forEach((l, k) => { spot[n * 66 + 2 + k] = l.pattern * 16 + l.color; });
+      });
+      wasm.cross(o.maxLayers, o.parents[0].banner.layers.length, o.parents[1].banner.layers.length, o.lines, 60000, o.seed);
+    } else if (o.start) {
       slots.fill(-1);
       slots[0] = o.start.base;
       slots[1] = o.view ?? 0;
       o.start.layers.forEach((l, k) => { slots[k + 2] = l.pattern * 16 + l.color; });
     }
-    const loss: number = wasm.run(o.maxLayers, o.allowed.length, dyes.length, views.length, o.lines, o.steps, o.seed, o.start ? 1 : 0, o.hot ?? 0.02, o.cold ?? 0.0004);
+    const loss: number = wasm.run(o.maxLayers, o.allowed.length, dyes.length, views.length, o.lines, o.steps, o.seed, o.start || o.parents ? 1 : 0, o.hot ?? 0.02, o.cold ?? 0.0004);
     const layers = Array.from(slots.subarray(2, 2 + o.maxLayers)).filter((x) => x >= 0).map((x) => ({ pattern: x >> 4, color: x & 15 }));
     return { banner: { base: slots[0], layers }, loss, view: slots[1] };
   };
