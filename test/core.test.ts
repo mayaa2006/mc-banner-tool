@@ -111,8 +111,8 @@ test('grids and exports', () => {
   expect(suggestGrids(666, 1071, 4)[0]).toMatchObject({ cols: 2, rows: 2 });
   expect(suggestGrids(1000, 480, 4)[0]).toMatchObject({ cols: 4, rows: 1 });
   const b = { base: dye('white'), layers: [layer('bricks', 'light_blue')] };
-  expect(giveCommand(set, b)).toBe('/give @s minecraft:white_banner[minecraft:banner_patterns=[{pattern:"minecraft:bricks",color:"light_blue"}]] 1');
-  expect(placeCommands(set, [b, b, b, b], 2)[3]).toContain('/setblock ~1 ~1 ~-2 minecraft:white_wall_banner[facing=south]');
+  expect(giveCommand(set, b)).toBe('/give @p white_banner[banner_patterns=[{pattern:bricks,color:light_blue}]]');
+  expect(placeCommands(set, [b, b, b, b], 2)[3]).toContain('/setblock ~1 ~1 ~-2 white_wall_banner[facing=south]');
   expect(shoppingList(set, [b, b])).toEqual({ banners: [{ name: 'White Banner', count: 2 }], dyes: [{ name: 'Light Blue Dye', count: 2 }], items: ['Field Masoned Banner Pattern'] });
 });
 

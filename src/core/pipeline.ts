@@ -45,7 +45,7 @@ export function perform(set: PatternSet, t: Task, onProgress?: (p: number) => vo
 /** Likeness, less a little for bending the picture or leaving bare edges. */
 function worth(set: PatternSet, wall: WallTarget, banners: Banner[], cols: number, p: Placement) {
   const bend = Math.abs(p.zx - p.zy) + 1.5 * (Math.abs(p.bx) + Math.abs(p.by)) + 0.5 * (Math.abs(p.dx) + Math.abs(p.dy)) + Math.max(0, p.zx) + Math.max(0, p.zy);
-  return likeness(set, wall, banners, cols) - 0.08 * bend - 0.5 * wall.lost;
+  return likeness(set, wall, banners, cols) - 0.08 * bend - 0.5 * wall.lost - 4 * wall.cut;
 }
 
 const EFFORTS = { fast: { probes: 64, trials: 4, finals: 2 }, normal: { probes: 192, trials: 9, finals: 3 }, best: { probes: 512, trials: 32, finals: 5 } };

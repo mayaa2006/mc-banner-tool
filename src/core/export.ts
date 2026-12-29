@@ -11,11 +11,11 @@ export function loomSteps(set: PatternSet, b: Banner): Step[] {
 }
 
 const layers = (set: PatternSet, b: Banner) =>
-  b.layers.map((l) => `{pattern:"minecraft:${set.patterns[l.pattern].id}",color:"${DYES[l.color].id}"}`).join(',');
+  b.layers.map((l) => `{pattern:${set.patterns[l.pattern].id},color:${DYES[l.color].id}}`).join(',');
 
-/** Works in Java 1.20.5 and later. */
+/** Works in Java 1.20.5 and later. Usually past the 256 characters chat accepts, so it needs a command block. */
 export const giveCommand = (set: PatternSet, b: Banner) =>
-  `/give @s minecraft:${DYES[b.base].id}_banner[minecraft:banner_patterns=[${layers(set, b)}]] 1`;
+  `/give @p ${DYES[b.base].id}_banner[banner_patterns=[${layers(set, b)}]]`;
 
 /** Hangs the whole design on a wall: stand facing north, with the wall one block in front of the banners. */
 export function placeCommands(set: PatternSet, banners: Banner[], cols: number): string[] {
@@ -23,7 +23,7 @@ export function placeCommands(set: PatternSet, banners: Banner[], cols: number):
   return banners.map((b, i) => {
     // A wall banner hangs from its block down into the one below, so rows are two blocks apart.
     const x = (i % cols) - Math.floor((cols - 1) / 2), y = 1 + (rows - 1 - Math.floor(i / cols)) * 2;
-    return `/setblock ~${x || ''} ~${y} ~-2 minecraft:${DYES[b.base].id}_wall_banner[facing=south]{patterns:[${layers(set, b)}]}`;
+    return `/setblock ~${x || ''} ~${y} ~-2 ${DYES[b.base].id}_wall_banner[facing=south]{patterns:[${layers(set, b)}]}`;
   });
 }
 

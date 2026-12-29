@@ -89,6 +89,6 @@ banners.forEach((b, i) => {
 });
 const shop = shoppingList(set, banners);
 text.push('Shopping list', ...[...shop.banners, ...shop.dyes].map((x) => `  ${x.count} x ${x.name}`), ...shop.items.map((x) => `  1 x ${x}`),
-  '', 'Hang them all on the wall ahead (face north, wall 3 blocks away):', ...placeCommands(set, banners, cols));
+  '', 'Commands are too long for chat, so paste each into a command block.', 'To hang them all, run these from the same command block, with a wall 3 blocks north of it:', ...placeCommands(set, banners, cols));
 writeFileSync(`${v.out}/recipe.txt`, text.join('\n') + '\n');
 console.log(`\n${text.join('\n')}\n\nSaved to ${v.out}/`);

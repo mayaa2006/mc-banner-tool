@@ -24,6 +24,8 @@ export interface WallTarget {
   stake: Float32Array;
   /** Share of the wall the picture does not reach. */
   lost: number;
+  /** How much of the picture's sides fell off the wall, beyond a thin margin. */
+  cut: number;
 }
 export interface TargetOptions {
   mode: FitMode;
@@ -184,6 +186,8 @@ export function wallTarget(src: Source, cols: number, rows: number, mode: FitMod
   const spanY = mode === 'stretch' ? 1 : mode === 'contain' ? Math.min(1, 1 / ratio) : Math.max(1, 1 / ratio);
   const us = lookup(w, spanX, at.dx, at.zx, at.bx), vs = lookup(h, spanY, at.dy, at.zy, at.by);
   const ids = new Int16Array(w * h), photo = new Float32Array(w * h * 3), mark = new Float32Array(w * h), votes = new Map<number, number>();
+  const over = (m: Float32Array) => Math.max(0, m[0] - 0.025) + Math.max(0, 1 - m[m.length - 1] - 0.025);
+  const cut = mode === 'cover' ? 0 : over(us) + over(vs);
   const corner = src.owner[0];
   let lost = 0;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
@@ -238,7 +242,7 @@ export function wallTarget(src: Source, cols: number, rows: number, mode: FitMod
   attention(care);
   const weight = care.slice();
   emphasizeLines(lab, weight, w, h);
-  return { w, h, lab, weight, care, photo, stake, lost: lost / (w * h) };
+  return { w, h, lab, weight, care, photo, stake, lost: lost / (w * h), cut };
 }
 
 /** Within one banner, folds the least important shapes into whatever surrounds them until at most `budget` remain. */
